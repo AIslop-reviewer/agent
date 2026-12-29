@@ -160,6 +160,7 @@ def build_pr_agent_env(
             "PR_REVIEWER__MAX_NUMBER_OF_CALLS": str(max_chunks),
             "PR_REVIEWER__PUBLISH_ERROR_DETAILS": "true",
             "PR_REVIEWER__PUBLISH_REVIEW_FAILURE_COMMENT": "false",
+            "PR_REVIEWER__FINAL_UPDATE_MESSAGE": "false",
         }
     )
     if max_output_tokens and str(max_output_tokens).strip() not in ("0", ""):
