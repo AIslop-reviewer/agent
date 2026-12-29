@@ -1,0 +1,14 @@
+[Unit]
+Description=PR reviewer webhook receiver
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+ExecStart=/usr/bin/python3 /home/ubuntu/.local/share/pr-reviewer/webhook.py
+WorkingDirectory=/home/ubuntu
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

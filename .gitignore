@@ -1,0 +1,10 @@
+webhook-secret
+queue.db
+queue.db-*
+lock
+*.log
+*.bak
+out-*.json
+__pycache__/
+*.py[cod]
+.env
