@@ -137,6 +137,7 @@ def build_pr_agent_env(
     max_output_tokens,
     large_pr_chunking,
     max_chunks,
+    min_finding_confidence,
     ai_timeout,
     base_env=None,
 ):
@@ -161,6 +162,7 @@ def build_pr_agent_env(
             "PR_REVIEWER__PUBLISH_ERROR_DETAILS": "true",
             "PR_REVIEWER__PUBLISH_REVIEW_FAILURE_COMMENT": "false",
             "PR_REVIEWER__FINAL_UPDATE_MESSAGE": "false",
+            "PR_REVIEWER__MIN_FINDING_CONFIDENCE": str(min_finding_confidence),
         }
     )
     if max_output_tokens and str(max_output_tokens).strip() not in ("0", ""):
@@ -389,6 +391,7 @@ def main():
     max_output_tokens = os.environ.get("PR_REVIEWER_MAX_OUTPUT_TOKENS", "16384")
     large_pr_chunking = os.environ.get("PR_REVIEWER_LARGE_PR_CHUNKING", "true")
     max_chunks = os.environ.get("PR_REVIEWER_MAX_CHUNKS", "4")
+    min_finding_confidence = os.environ.get("PR_REVIEWER_MIN_FINDING_CONFIDENCE", "8")
     ai_timeout = os.environ.get("PR_REVIEWER_AI_TIMEOUT", "600")
     process_timeout = int(os.environ.get("PR_REVIEWER_PROCESS_TIMEOUT", "1800"))
 
@@ -448,6 +451,7 @@ def main():
             max_output_tokens=max_output_tokens,
             large_pr_chunking=large_pr_chunking,
             max_chunks=max_chunks,
+            min_finding_confidence=min_finding_confidence,
             ai_timeout=ai_timeout,
         )
         cmd = build_pr_agent_command(

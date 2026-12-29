@@ -67,5 +67,6 @@ No code changes are needed. In the repository on GitHub:
 | `PR_REVIEWER_MAX_OUTPUT_TOKENS` | `16384` | Output token reserve / cap (`0` omits) |
 | `PR_REVIEWER_LARGE_PR_CHUNKING` | `true` | Split large diffs across multiple PR-Agent calls |
 | `PR_REVIEWER_MAX_CHUNKS` | `4` | Maximum chunk review calls per PR |
+| `PR_REVIEWER_MIN_FINDING_CONFIDENCE` | `8` | Minimum finding confidence (0-10); drops lower-confidence nits |
 | `PR_REVIEWER_AI_TIMEOUT` | `600` | Per-request LLM timeout in seconds |
 | `PR_REVIEWER_PROCESS_TIMEOUT` | `1800` | Overall runner subprocess timeout in seconds |
