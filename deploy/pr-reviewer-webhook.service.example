@@ -1,0 +1,15 @@
+[Unit]
+Description=Universal PR reviewer webhook receiver
+After=network.target
+
+[Service]
+Type=simple
+User=<USER>
+WorkingDirectory=<INSTALL_DIR>
+EnvironmentFile=-<HOME>/.config/pr-reviewer/env
+ExecStart=/usr/bin/python3 <INSTALL_DIR>/webhook.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

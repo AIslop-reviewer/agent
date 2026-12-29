@@ -1,0 +1,16 @@
+server {
+    listen 443 ssl;
+    server_name pr-reviewer.example.com;
+
+    ssl_certificate /etc/letsencrypt/live/pr-reviewer.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/pr-reviewer.example.com/privkey.pem;
+
+    location = /github-webhook {
+        proxy_pass http://127.0.0.1:18997;
+        client_max_body_size 1m;
+    }
+
+    location / {
+        return 404;
+    }
+}
