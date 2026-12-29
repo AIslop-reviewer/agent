@@ -914,7 +914,7 @@ class ProviderTimeoutError(RuntimeError):
 class LLMClient:
     """Zero-dependency OpenAI-compatible streaming chat completions client."""
 
-    def __init__(self, api_base, api_key, model, effort="low", timeout=180, max_tokens=6144):
+    def __init__(self, api_base, api_key, model, effort="low", timeout=300, max_tokens=32768):
         self.api_base = (api_base or "https://api.openai.com/v1").rstrip("/")
         self.api_key = api_key
         self.model = normalize_model_name(model)
@@ -928,9 +928,10 @@ class LLMClient:
             "messages": messages,
             "tools": tools,
             "tool_choice": tool_choice,
-            "max_tokens": self.max_tokens,
             "stream": True,
         }
+        if self.max_tokens > 0:
+            payload["max_tokens"] = self.max_tokens
         if self.effort:
             payload["reasoning_effort"] = self.effort
 
@@ -1136,7 +1137,9 @@ def _run_tool_loop(
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
-    for turn in range(1, max_turns + 1):
+    last_terminal_error = ""
+    total_turns = max_turns + 1  # +1 recovery turn if final terminal JSON is truncated/invalid
+    for turn in range(1, total_turns + 1):
         choice_mode = "auto"
         if turn == max_turns:
             messages.append(
@@ -1146,17 +1149,33 @@ def _run_tool_loop(
                 }
             )
             choice_mode = {"type": "function", "function": {"name": terminal_tool_name}}
+        elif turn > max_turns:
+            if not last_terminal_error:
+                break
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"Your previous `{terminal_tool_name}` call failed ({last_terminal_error}). "
+                        f"Call `{terminal_tool_name}` now with concise, valid JSON."
+                    ),
+                }
+            )
+            choice_mode = {"type": "function", "function": {"name": terminal_tool_name}}
 
         resp = client.chat(messages, tool_defs, tool_choice=choice_mode)
+        finish = resp.get("finish_reason")
         tcs = resp.get("tool_calls") or []
+        label = f"{turn}/{max_turns}" if turn <= max_turns else "recovery"
         log(
-            f"  turn {turn}/{max_turns}: finish={resp.get('finish_reason')} "
+            f"  turn {label}: finish={finish} "
             f"tools={[tc['function']['name'] for tc in tcs]} "
             f"usage={resp.get('usage')}"
         )
 
         if not tcs:
-            # Model responded with plain text instead of calling a tool; nudge it to call terminal tool
+            if turn >= max_turns:
+                last_terminal_error = f"no tool call returned (finish_reason '{finish}')"
             asst_msg = {"role": "assistant", "content": resp.get("content") or ""}
             if resp.get("reasoning_content"):
                 asst_msg["reasoning_content"] = resp["reasoning_content"]
@@ -1184,11 +1203,16 @@ def _run_tool_loop(
             try:
                 args = json.loads(raw_args)
             except json.JSONDecodeError as e:
+                if fn_name == terminal_tool_name:
+                    if finish == "length":
+                        last_terminal_error = f"JSON truncated (finish_reason 'length'): {e}"
+                    else:
+                        last_terminal_error = f"invalid JSON arguments: {e}"
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": tc["id"],
-                        "content": f"Invalid JSON arguments for {fn_name}: {e}. Please retry with valid JSON.",
+                        "content": f"Invalid JSON arguments for {fn_name}: {e}. Please retry with concise, valid JSON.",
                     }
                 )
                 continue
@@ -1207,6 +1231,8 @@ def _run_tool_loop(
                 }
             )
 
+    if last_terminal_error:
+        raise RuntimeError(f"`{terminal_tool_name}` failed: {last_terminal_error}")
     raise RuntimeError(f"Agent did not call `{terminal_tool_name}` within {max_turns} turns")
 
 
@@ -1222,6 +1248,7 @@ def run_repo_review(
     model,
     effort,
     ai_timeout,
+    max_output_tokens=32768,
     max_turns,
     verifier_turns,
     min_confidence,
@@ -1281,7 +1308,7 @@ def run_repo_review(
             model=model,
             effort=effort,
             timeout=ai_timeout,
-            max_tokens=6144,
+            max_tokens=max_output_tokens,
         )
 
         # Build compact Stage 1 prompt

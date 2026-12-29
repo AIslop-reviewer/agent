@@ -411,7 +411,8 @@ def main():
     if api_base is None:
         api_base = "https://api.commandcode.ai/provider/v1"
     effort = os.environ.get("PR_REVIEWER_REASONING_EFFORT", "low").strip()
-    ai_timeout = int(os.environ.get("PR_REVIEWER_AI_TIMEOUT", "180"))
+    ai_timeout = int(os.environ.get("PR_REVIEWER_AI_TIMEOUT", "300"))
+    max_output_tokens = int(os.environ.get("PR_REVIEWER_MAX_OUTPUT_TOKENS", "32768"))
     max_turns = int(os.environ.get("PR_REVIEWER_MAX_TURNS", "14"))
     verifier_turns = int(os.environ.get("PR_REVIEWER_VERIFIER_TURNS", "6"))
     min_confidence = int(os.environ.get("PR_REVIEWER_MIN_FINDING_CONFIDENCE", "8"))
@@ -492,6 +493,7 @@ def main():
             model=model,
             effort=effort,
             ai_timeout=ai_timeout,
+            max_output_tokens=max_output_tokens,
             max_turns=max_turns,
             verifier_turns=verifier_turns,
             min_confidence=min_confidence,

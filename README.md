@@ -69,7 +69,8 @@ No code changes are needed. In any GitHub repository:
 | `PR_REVIEWER_MODEL` | `deepseek/deepseek-v4.1-flash` | OpenAI-compatible chat model ID |
 | `PR_REVIEWER_API_BASE` | `https://api.commandcode.ai/provider/v1` | OpenAI-compatible API base URL |
 | `PR_REVIEWER_REASONING_EFFORT` | `low` | Reasoning effort sent to provider (`low`, `medium`, `off`, or `""` to omit) |
-| `PR_REVIEWER_AI_TIMEOUT` | `180` | Per-turn LLM streaming socket timeout in seconds |
+| `PR_REVIEWER_AI_TIMEOUT` | `300` | Per-turn LLM streaming socket timeout in seconds |
+| `PR_REVIEWER_MAX_OUTPUT_TOKENS` | `32768` | Per-turn max output tokens (reasoning + response); `0` omits the cap |
 | `PR_REVIEWER_MAX_TURNS` | `14` | Maximum Stage 1 investigator turns |
 | `PR_REVIEWER_VERIFIER_TURNS` | `6` | Maximum Stage 2 skeptical verifier turns (`0` disables Stage 2) |
 | `PR_REVIEWER_MIN_FINDING_CONFIDENCE` | `8` | Minimum confidence (`1-10`) required to post a finding |
