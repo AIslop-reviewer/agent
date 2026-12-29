@@ -3,10 +3,12 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import reviewer  # noqa: E402
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PR_URL_RE = re.compile(
@@ -23,10 +25,25 @@ def _valid_repo(repo):
     return owner not in (".", "..") and name not in (".", "..")
 
 
+def parse_cli(argv, default_repo=""):
+    dry_run = False
+    force = False
+    positional = []
+    for arg in argv:
+        if arg == "--dry-run":
+            dry_run = True
+        elif arg == "--force":
+            force = True
+        else:
+            positional.append(arg)
+    repo, pr_num = parse_target(positional, default_repo=default_repo)
+    return repo, pr_num, dry_run, force
+
+
 def parse_target(argv, default_repo=""):
     usage = (
-        "Usage: runner.py <owner/repo> <pr_number> | "
-        "runner.py https://github.com/<owner>/<repo>/pull/<pr_number>"
+        "Usage: runner.py [--dry-run] [--force] <owner/repo> <pr_number> | "
+        "runner.py [--dry-run] [--force] https://github.com/<owner>/<repo>/pull/<pr_number>"
     )
     if len(argv) == 2:
         repo, pr_raw = argv[0].strip(), argv[1].strip()
@@ -82,111 +99,10 @@ def already_reviewed_sha(comment_body, sha):
     )
 
 
-def _resolve_pr_agent_python(pr_agent_bin):
-    p = pathlib.Path(pr_agent_bin)
-    if p.exists():
-        try:
-            first_line = p.read_text(encoding="utf-8", errors="ignore").splitlines()[0]
-            if first_line.startswith("#!"):
-                shebang = first_line[2:].strip()
-                if shebang.startswith("/usr/bin/env "):
-                    env_cmd = shebang[len("/usr/bin/env "):].strip().split()[0]
-                    found = shutil.which(env_cmd)
-                    if found:
-                        return found
-                elif shebang:
-                    return shebang.split()[0]
-        except Exception:
-            pass
-    sibling = p.resolve().parent / "python3"
-    if sibling.exists():
-        return str(sibling)
-    return sys.executable
-
-
-def build_pr_agent_command(pr_agent_bin, pr_url, effort):
-    if (effort or "").strip().lower() == "off":
-        py = _resolve_pr_agent_python(pr_agent_bin)
-        shim = (
-            "import sys, litellm, pr_agent.algo.ai_handlers.litellm_ai_handler as h\n"
-            "_orig = h.acompletion\n"
-            "async def _w(*a, **kw):\n"
-            "    kw['reasoning_effort'] = 'off'\n"
-            "    ap = list(kw.get('allowed_openai_params') or [])\n"
-            "    if 'reasoning_effort' not in ap: ap.append('reasoning_effort')\n"
-            "    kw['allowed_openai_params'] = ap\n"
-            "    return await _orig(*a, **kw)\n"
-            "h.acompletion = _w; litellm.acompletion = _w\n"
-            "from pr_agent.cli import run; sys.exit(run())"
-        )
-        return [py, "-c", shim, f"--pr_url={pr_url}", "review"]
-    return [pr_agent_bin, f"--pr_url={pr_url}", "review"]
-
-
-def build_pr_agent_env(
-    *,
-    api_key,
-    gh_token,
-    model,
-    api_base,
-    custom_provider,
-    force_streaming_substrings,
-    effort,
-    reasoning_models,
-    max_tokens,
-    max_output_tokens,
-    large_pr_chunking,
-    max_chunks,
-    min_finding_confidence,
-    ai_timeout,
-    base_env=None,
-):
-    env = dict(base_env if base_env is not None else os.environ)
-    env.update(
-        {
-            "OPENAI__KEY": api_key,
-            "GITHUB__USER_TOKEN": gh_token,
-            "CONFIG__MODEL": model,
-            "CONFIG__CUSTOM_MODEL_MAX_TOKENS": str(max_tokens),
-            "CONFIG__FALLBACK_MODELS": "[]",
-            "CONFIG__USE_REPO_SETTINGS_FILE": "false",
-            "CONFIG__USE_GLOBAL_SETTINGS_FILE": "false",
-            "CONFIG__PERSISTENT_INLINE_COMMENTS": "true",
-            "CONFIG__PUBLISH_OUTPUT_PROGRESS": "false",
-            "CONFIG__AI_TIMEOUT": str(ai_timeout),
-            "CONFIG__RETRY_SAME_MODEL_ON_TIMEOUT": "false",
-            "PR_REVIEWER__ENABLE_REVIEW_LABELS_SECURITY": "false",
-            "PR_REVIEWER__ENABLE_REVIEW_LABELS_EFFORT": "false",
-            "PR_REVIEWER__ENABLE_LARGE_PR_CHUNKING": str(large_pr_chunking).lower(),
-            "PR_REVIEWER__MAX_NUMBER_OF_CALLS": str(max_chunks),
-            "PR_REVIEWER__PUBLISH_ERROR_DETAILS": "true",
-            "PR_REVIEWER__PUBLISH_REVIEW_FAILURE_COMMENT": "false",
-            "PR_REVIEWER__FINAL_UPDATE_MESSAGE": "false",
-            "PR_REVIEWER__MIN_FINDING_CONFIDENCE": str(min_finding_confidence),
-        }
-    )
-    if max_output_tokens and str(max_output_tokens).strip() not in ("0", ""):
-        env["CONFIG__MAX_OUTPUT_TOKENS"] = str(max_output_tokens).strip()
-    if api_base:
-        env["OPENAI__API_BASE"] = api_base
-    if custom_provider:
-        env["LITELLM__CUSTOM_LLM_PROVIDER"] = custom_provider
-    # "off" is injected via the acompletion shim because PR-Agent's ReasoningEffort enum omits it.
-    if effort and effort.strip().lower() != "off":
-        env["CONFIG__REASONING_EFFORT"] = effort
-        if reasoning_models:
-            env["CONFIG__ADDITIONAL_REASONING_EFFORT_MODELS"] = json.dumps(reasoning_models)
-    if force_streaming_substrings and custom_provider:
-        env["LITELLM__FORCE_STREAMING_CUSTOM_LLM_PROVIDER"] = custom_provider
-        env["LITELLM__FORCE_STREAMING_API_BASE_SUBSTRINGS"] = json.dumps(
-            force_streaming_substrings
-        )
-    return env
-
-
-def gh(*args):
+def gh(*args, stdin_text=None):
     return subprocess.run(
         ["gh", *args],
+        input=stdin_text,
         check=True,
         text=True,
         stdout=subprocess.PIPE,
@@ -195,12 +111,29 @@ def gh(*args):
     ).stdout
 
 
-def api(path, *args):
-    return json.loads(gh("api", path, *args))
+def api(path, *args, json_body=None):
+    if json_body is not None:
+        out = gh("api", path, *args, "--input", "-", stdin_text=json.dumps(json_body))
+    else:
+        out = gh("api", path, *args)
+    return json.loads(out) if out.strip() else {}
 
 
-def update_comment(repo, cid, body):
-    api(f"repos/{repo}/issues/comments/{cid}", "-X", "PATCH", "-f", f"body={body}")
+def api_paginated(path):
+    pages = json.loads(gh("api", path, "--paginate", "--slurp"))
+    return [item for page in pages for item in page]
+
+
+def update_issue_comment(repo, cid, body):
+    api(f"repos/{repo}/issues/comments/{cid}", "-X", "PATCH", json_body={"body": body})
+
+
+def create_issue_comment(repo, pr_number, body):
+    return api(f"repos/{repo}/issues/{pr_number}/comments", "-X", "POST", json_body={"body": body})
+
+
+def update_pull_comment(repo, cid, body):
+    api(f"repos/{repo}/pulls/comments/{cid}", "-X", "PATCH", json_body={"body": body})
 
 
 def limit_error(text):
@@ -233,44 +166,21 @@ def sanitize(text, secrets=()):
     return cleaned
 
 
-def extract_log_metrics(output):
-    text = output or ""
-    tokens_match = re.search(r"Tokens:\s*(\d+),\s*total tokens", text)
-    tokens = int(tokens_match.group(1)) if tokens_match else None
-
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    detail = ""
-    for pattern in (
-        r"Failed to review PR:\s*(.+)",
-        r"Error during LLM inference:\s*(.+)",
-    ):
-        matches = [m.group(1).strip() for ln in lines if (m := re.search(pattern, ln))]
-        if matches:
-            detail = matches[-1]
-            break
-    if not detail:
-        flagged = [ln for ln in lines if ("ERROR" in ln or "WARNING" in ln)]
-        if flagged:
-            detail = flagged[-1]
-        elif lines:
-            detail = lines[-1]
-    return tokens, detail
-
-
-def classify_error(output, timed_out=False):
-    text = output or ""
-    if limit_error(text):
+def classify_error(err, text=""):
+    if isinstance(err, reviewer.ProviderLimitError):
         return "provider_limit"
-    if re.search(r"(?i)(EmptyTruncatedResponseError|finish_reason\s+'?length'?)", text):
+    if isinstance(err, reviewer.ProviderTimeoutError):
+        return "timeout"
+    combined = f"{err}\n{text}"
+    if limit_error(combined):
+        return "provider_limit"
+    if re.search(r"(?i)(EmptyTruncatedResponseError|finish_reason\s+'?length'?)", combined):
         return "output_truncated"
-    if timed_out or re.search(
-        r"(?i)(apitimeouterror|litellm\.timeout|timed\s*out|readtimeout|timeout\s+value=)",
-        text,
-    ):
+    if re.search(r"(?i)(timed\s*out|timeout|readtimeout)", combined):
         return "timeout"
     if re.search(
         r"(?i)(context_length_exceeded|maximum context length|input is too long|too many tokens)",
-        text,
+        combined,
     ):
         return "context_length"
     return "review_failed"
@@ -284,23 +194,19 @@ def format_failure_comment(
     effort,
     ai_timeout,
     elapsed,
-    tokens,
     detail,
     attempt,
     max_attempts,
 ):
     headlines = {
         "provider_limit": "Model provider rate, quota, or plan limit reached. Review is incomplete.",
-        "output_truncated": "Model hit its output token limit before producing review content. Review is incomplete.",
-        "timeout": "PR-Agent review timed out before completing.",
-        "context_length": "PR diff exceeded the model context limit. Review is incomplete.",
-        "review_failed": "PR-Agent could not complete this review.",
+        "output_truncated": "Model hit its output token limit before completing the review. Review is incomplete.",
+        "timeout": "Repo-aware review timed out before completing.",
+        "context_length": "PR context exceeded the model context limit. Review is incomplete.",
+        "review_failed": "Repo-aware reviewer could not complete this review.",
     }
     headline = headlines.get(category, headlines["review_failed"])
-    reason_text = detail or "No additional error detail was reported by PR-Agent."
-    elapsed_line = f"**Elapsed:** {elapsed:.1f}s"
-    if tokens is not None:
-        elapsed_line += f" | **Diff tokens:** {tokens:,}"
+    reason_text = detail or "No additional error detail was reported."
     if attempt is not None and max_attempts is not None:
         if attempt < max_attempts:
             status_line = (
@@ -326,18 +232,10 @@ def format_failure_comment(
             "",
             f"- **Reason:** {reason_text}",
             f"- **Model:** `{model}` ({model_meta})",
-            f"- {elapsed_line}",
+            f"- **Elapsed:** {elapsed:.1f}s",
             f"- {status_line}",
         ]
     )
-
-
-def _decode_output(data):
-    if data is None:
-        return ""
-    if isinstance(data, bytes):
-        return data.decode("utf-8", errors="replace")
-    return str(data)
 
 
 def _load_api_key():
@@ -350,50 +248,175 @@ def _load_api_key():
     return json.loads(auth_file.read_text())["apiKey"]
 
 
-def _resolve_pr_agent_bin():
-    configured = os.environ.get("PR_REVIEWER_PR_AGENT_BIN")
-    if configured:
-        return configured
-    default_venv = pathlib.Path.home() / ".local/share/pr-agent-venv/bin/pr-agent"
-    if default_venv.exists():
-        return str(default_venv)
-    found = shutil.which("pr-agent")
-    if found:
-        return found
-    return str(default_venv)
+def fetch_linked_issues(repo, pr_title, pr_body, pr_number, log):
+    issue_nums = reviewer.extract_linked_issue_numbers(pr_title, pr_body, pr_number=pr_number, limit=3)
+    issues = []
+    for num in issue_nums:
+        try:
+            data = api(f"repos/{repo}/issues/{num}")
+            if "pull_request" in data:
+                continue
+            issues.append(
+                {
+                    "number": num,
+                    "title": data.get("title") or "",
+                    "body": data.get("body") or "",
+                }
+            )
+            log(f"Loaded linked issue #{num}: {data.get('title', '')[:80]}")
+        except Exception as e:
+            log(f"Skipping issue #{num}: {e}")
+    return issues
+
+
+def extract_pr_discussion_and_prior_findings(pull_comments, issue_comments, bot_login):
+    bot_lower = (bot_login or "").lower()
+    prior_bot_findings = []
+    human_discussion = []
+
+    for c in pull_comments:
+        login = (c.get("user") or {}).get("login") or ""
+        body = (c.get("body") or "").strip()
+        path = c.get("path") or ""
+        line = c.get("line") or c.get("original_line")
+        if login.lower() == bot_lower:
+            if "✅ Addressed" in body:
+                continue
+            m = reviewer.FINDING_MARKER_RE.search(body)
+            title = ""
+            for ln in body.splitlines():
+                s = ln.strip()
+                if s.startswith("**") and s.endswith("**") and "Major" not in s and "Minor" not in s:
+                    title = s.strip("* ")
+                    break
+            if not title:
+                title = (body.splitlines()[0] if body else "")[:100]
+            fid = m.group(1) if m else reviewer.make_finding_id(path, title)
+            prior_bot_findings.append(
+                {
+                    "comment_id": c["id"],
+                    "finding_id": fid,
+                    "path": path,
+                    "line": line,
+                    "title": title,
+                    "body": body,
+                }
+            )
+        elif not login.endswith("[bot]") and body:
+            snippet = re.sub(r"\s+", " ", body)[:280]
+            human_discussion.append(f"{login} on `{path}:{line or '?'}`: {snippet}")
+
+    for c in issue_comments:
+        login = (c.get("user") or {}).get("login") or ""
+        body = (c.get("body") or "").strip()
+        if login.lower() == bot_lower or login.endswith("[bot]") or not body:
+            continue
+        snippet = re.sub(r"\s+", " ", body)[:280]
+        human_discussion.append(f"{login} (PR comment): {snippet}")
+
+    return prior_bot_findings, human_discussion
+
+
+def publish_review_findings(repo, pr_number, sha, findings, valid_diff_lines, log):
+    anchored = []
+    unanchored = []
+    for f in findings:
+        snapped = reviewer.snap_line_to_diff(f["path"], f.get("line"), valid_diff_lines, tolerance=3)
+        if snapped is None:
+            unanchored.append(f)
+            continue
+        anchored.append(
+            {
+                "path": f["path"],
+                "line": snapped,
+                "side": "RIGHT",
+                "body": reviewer.format_inline_finding(f),
+                "_finding": f,
+            }
+        )
+
+    posted_count = 0
+    if anchored:
+        review_payload = {
+            "commit_id": sha,
+            "event": "COMMENT",
+            "comments": [
+                {"path": a["path"], "line": a["line"], "side": a["side"], "body": a["body"]}
+                for a in anchored
+            ],
+        }
+        try:
+            api(f"repos/{repo}/pulls/{pr_number}/reviews", "-X", "POST", json_body=review_payload)
+            posted_count = len(anchored)
+            log(f"Published {posted_count} inline finding(s) via single PR review.")
+        except Exception as e:
+            log(f"Batch review post failed ({e}); falling back to per-comment posting...")
+            for a in anchored:
+                try:
+                    api(
+                        f"repos/{repo}/pulls/{pr_number}/comments",
+                        "-X",
+                        "POST",
+                        json_body={
+                            "commit_id": sha,
+                            "path": a["path"],
+                            "line": a["line"],
+                            "side": a["side"],
+                            "body": a["body"],
+                        },
+                    )
+                    posted_count += 1
+                except Exception as ce:
+                    log(f"Inline post failed for {a['path']}:{a['line']} ({ce}); moving to summary.")
+                    unanchored.append(a["_finding"])
+
+    return posted_count, unanchored
+
+
+def mark_addressed_findings(repo, sha, addressed_ids, prior_bot_findings, log):
+    if not addressed_ids:
+        return 0
+    by_id = {pf["finding_id"]: pf for pf in prior_bot_findings}
+    count = 0
+    for fid in dict.fromkeys(addressed_ids):
+        pf = by_id.get(fid)
+        if not pf or "✅ Addressed" in pf["body"]:
+            continue
+        try:
+            update_pull_comment(
+                repo,
+                pf["comment_id"],
+                pf["body"] + f"\n\n✅ Addressed in commit `{sha[:7]}`",
+            )
+            count += 1
+        except Exception as e:
+            log(f"Failed to mark finding {fid} addressed: {e}")
+    return count
 
 
 def main():
     default_repo = os.environ.get("PR_REVIEWER_DEFAULT_REPO", "")
-    repo, n = parse_target(sys.argv[1:], default_repo=default_repo)
+    repo, n, dry_run, force = parse_cli(sys.argv[1:], default_repo=default_repo)
 
     root = pathlib.Path(
         os.environ.get("PR_REVIEWER_HOME", str(pathlib.Path.home() / ".local/share/pr-reviewer"))
     ).expanduser()
     root.mkdir(parents=True, exist_ok=True)
-    log_path = root / f"pr-agent-{repo.replace('/', '__')}-{n}.log"
+    log_path = root / f"pr-reviewer-{repo.replace('/', '__')}-{n}.log"
 
-    model = os.environ.get("PR_REVIEWER_MODEL", "openai/deepseek/deepseek-v4.1-flash")
+    model = reviewer.normalize_model_name(
+        os.environ.get("PR_REVIEWER_MODEL", "deepseek/deepseek-v4.1-flash")
+    )
     api_base = os.environ.get("PR_REVIEWER_API_BASE")
     if api_base is None:
         api_base = "https://api.commandcode.ai/provider/v1"
-    custom_provider = os.environ.get("PR_REVIEWER_CUSTOM_LLM_PROVIDER", "openai").strip()
-    force_streaming_substrings = parse_list_env(
-        os.environ.get("PR_REVIEWER_FORCE_STREAMING_SUBSTRINGS"),
-        ["api.commandcode.ai"],
-    )
-    effort = os.environ.get("PR_REVIEWER_REASONING_EFFORT", "off").strip()
-    reasoning_models = parse_list_env(
-        os.environ.get("PR_REVIEWER_REASONING_MODELS"),
-        ["deepseek/deepseek-v4.1-flash"],
-    )
-    max_tokens = os.environ.get("PR_REVIEWER_MAX_TOKENS", "60000")
-    max_output_tokens = os.environ.get("PR_REVIEWER_MAX_OUTPUT_TOKENS", "16384")
-    large_pr_chunking = os.environ.get("PR_REVIEWER_LARGE_PR_CHUNKING", "true")
-    max_chunks = os.environ.get("PR_REVIEWER_MAX_CHUNKS", "4")
-    min_finding_confidence = os.environ.get("PR_REVIEWER_MIN_FINDING_CONFIDENCE", "8")
-    ai_timeout = os.environ.get("PR_REVIEWER_AI_TIMEOUT", "600")
-    process_timeout = int(os.environ.get("PR_REVIEWER_PROCESS_TIMEOUT", "1800"))
+    effort = os.environ.get("PR_REVIEWER_REASONING_EFFORT", "low").strip()
+    ai_timeout = int(os.environ.get("PR_REVIEWER_AI_TIMEOUT", "180"))
+    max_turns = int(os.environ.get("PR_REVIEWER_MAX_TURNS", "14"))
+    verifier_turns = int(os.environ.get("PR_REVIEWER_VERIFIER_TURNS", "6"))
+    min_confidence = int(os.environ.get("PR_REVIEWER_MIN_FINDING_CONFIDENCE", "8"))
+    max_findings = int(os.environ.get("PR_REVIEWER_MAX_FINDINGS", "5"))
+    ignore_globs = parse_list_env(os.environ.get("PR_REVIEWER_IGNORE_GLOBS"), [])
 
     attempt_raw = os.environ.get("REVIEW_ATTEMPT")
     max_attempts_raw = os.environ.get("REVIEW_MAX_ATTEMPTS")
@@ -402,94 +425,119 @@ def main():
         int(max_attempts_raw) if max_attempts_raw and max_attempts_raw.isdigit() else None
     )
 
+    log_lines = []
+
+    def log(msg):
+        ts = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+        line = f"{ts} | {msg}"
+        log_lines.append(line)
+        if dry_run:
+            print(line, flush=True)
+
     bot_login = os.environ.get("PR_REVIEWER_BOT_LOGIN", "").strip()
     if not bot_login:
         bot_login = api("user")["login"]
 
     pr = api(f"repos/{repo}/pulls/{n}")
-    if pr["state"] != "open" or pr.get("draft"):
+    if not dry_run and (pr["state"] != "open" or pr.get("draft")):
         sys.exit(0)
     sha = pr["head"]["sha"]
     marker = f"<!-- pr-agent-status -->\n<!-- pr-agent-sha:{sha} -->"
-    comments = json.loads(
-        gh("api", f"repos/{repo}/issues/{n}/comments", "--paginate", "--slurp")
-    )
-    comments = [c for page in comments for c in page]
-    existing = find_status_comment(comments, bot_login)
-    if existing and already_reviewed_sha(existing["body"], sha):
+
+    issue_comments = api_paginated(f"repos/{repo}/issues/{n}/comments")
+    pull_comments = api_paginated(f"repos/{repo}/pulls/{n}/comments")
+    existing = find_status_comment(issue_comments, bot_login)
+    if not dry_run and not force and existing and already_reviewed_sha(existing["body"], sha):
         sys.exit(0)
 
-    body = (
-        f"{marker}\nPR-Agent review in progress for commit `{sha[:7]}`. "
-        "Please wait for the review to complete before merging."
-    )
-    if existing:
-        cid = existing["id"]
-        update_comment(repo, cid, body)
-    else:
-        cid = api(f"repos/{repo}/issues/{n}/comments", "-f", f"body={body}")["id"]
+    cid = None
+    if not dry_run:
+        in_progress_body = (
+            f"{marker}\nReview in progress for commit `{sha[:7]}` "
+            "(checking out PR branch and verifying repo context). "
+            "Please wait for the review to complete before merging."
+        )
+        if existing:
+            cid = existing["id"]
+            update_issue_comment(repo, cid, in_progress_body)
+        else:
+            cid = create_issue_comment(repo, n, in_progress_body)["id"]
 
     api_key = ""
     gh_token = ""
-    output = ""
-    timed_out = False
-    forced_detail = ""
     t0 = time.monotonic()
     try:
         api_key = _load_api_key()
         gh_token = gh("auth", "token").strip()
-        env = build_pr_agent_env(
-            api_key=api_key,
-            gh_token=gh_token,
-            model=model,
-            api_base=api_base,
-            custom_provider=custom_provider,
-            force_streaming_substrings=force_streaming_substrings,
-            effort=effort,
-            reasoning_models=reasoning_models,
-            max_tokens=max_tokens,
-            max_output_tokens=max_output_tokens,
-            large_pr_chunking=large_pr_chunking,
-            max_chunks=max_chunks,
-            min_finding_confidence=min_finding_confidence,
-            ai_timeout=ai_timeout,
-        )
-        cmd = build_pr_agent_command(
-            _resolve_pr_agent_bin(),
-            f"https://github.com/{repo}/pull/{n}",
-            effort,
-        )
-        try:
-            result = subprocess.run(
-                cmd,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=process_timeout,
-            )
-            output = result.stdout or ""
-            log_path.write_text(output)
-            returncode = result.returncode
-        except subprocess.TimeoutExpired as te:
-            output = _decode_output(te.stdout)
-            log_path.write_text(output)
-            timed_out = True
-            forced_detail = f"PR-Agent process exceeded {te.timeout}s runner timeout"
-            returncode = 1
+        log(f"Starting repo-aware review for {repo}#{n} (head {sha[:7]}, model={model}, effort={effort})")
 
+        linked_issues = fetch_linked_issues(repo, pr.get("title"), pr.get("body"), n, log)
+        prior_bot_findings, human_discussion = extract_pr_discussion_and_prior_findings(
+            pull_comments, issue_comments, bot_login
+        )
+        log(
+            f"Context: {len(linked_issues)} linked issue(s), "
+            f"{len(prior_bot_findings)} open prior finding(s), "
+            f"{len(human_discussion)} human note(s)"
+        )
+
+        result = reviewer.run_repo_review(
+            root_dir=root,
+            repo=repo,
+            pr=pr,
+            gh_token=gh_token,
+            bot_login=bot_login,
+            api_base=api_base,
+            api_key=api_key,
+            model=model,
+            effort=effort,
+            ai_timeout=ai_timeout,
+            max_turns=max_turns,
+            verifier_turns=verifier_turns,
+            min_confidence=min_confidence,
+            max_findings=max_findings,
+            ignore_globs=ignore_globs,
+            linked_issues=linked_issues,
+            prior_bot_findings=prior_bot_findings,
+            human_discussion=human_discussion,
+            log=log,
+        )
         elapsed = time.monotonic() - t0
-        if returncode:
-            category = classify_error(output, timed_out=timed_out)
-            raise RuntimeError(category)
+        log(f"Review finished in {elapsed:.1f}s with {len(result['findings'])} verified finding(s)")
+        log_path.write_text("\n".join(log_lines) + "\n")
+
+        if dry_run:
+            print("\n=== DRY RUN SUMMARY ===")
+            summary_body = reviewer.format_summary_comment(
+                marker,
+                sha=sha,
+                merge_risk=result["merge_risk"],
+                summary_bullets=result["summary"],
+                posted_count=len(result["findings"]),
+                unanchored_findings=[],
+                addressed_count=len(result["addressed_finding_ids"]),
+                inspected_files=result["inspected_files"],
+                model=model,
+                effort=effort,
+                elapsed=elapsed,
+            )
+            print(summary_body)
+            print("\n=== DRY RUN INLINE FINDINGS ===")
+            for f in result["findings"]:
+                snapped = reviewer.snap_line_to_diff(
+                    f["path"], f.get("line"), result["valid_diff_lines"], tolerance=3
+                )
+                print(f"\n--- {f['path']}:{f.get('line')} (snapped={snapped}) ---")
+                print(reviewer.format_inline_finding(f))
+            return
 
         current = api(f"repos/{repo}/pulls/{n}")
         if current["state"] != "open":
-            update_comment(repo, cid, marker + "\nPR was closed before review completed.")
+            update_issue_comment(repo, cid, marker + "\nPR was closed before review completed.")
             sys.exit(0)
         if current["head"]["sha"] != sha:
             new_sha = current["head"]["sha"][:7]
-            update_comment(
+            update_issue_comment(
                 repo,
                 cid,
                 f"{marker}\nSuperseded by newer commit `{new_sha}`; "
@@ -498,29 +546,36 @@ def main():
             print(f"{repo}#{n} failed: head_changed", file=sys.stderr)
             sys.exit(1)
 
-        meta = f"{elapsed:.1f}s, `{model}`"
-        if effort:
-            meta += f", `reasoning_effort={effort}`"
-        update_comment(
-            repo,
-            cid,
-            f"{marker}\nReview complete for this commit ({meta}). "
-            "Please review the PR-Agent findings before merging.",
+        addressed_count = mark_addressed_findings(
+            repo, sha, result["addressed_finding_ids"], prior_bot_findings, log
         )
+        posted_count, unanchored = publish_review_findings(
+            repo, n, sha, result["findings"], result["valid_diff_lines"], log
+        )
+        summary_body = reviewer.format_summary_comment(
+            marker,
+            sha=sha,
+            merge_risk=result["merge_risk"],
+            summary_bullets=result["summary"],
+            posted_count=posted_count,
+            unanchored_findings=unanchored,
+            addressed_count=addressed_count,
+            inspected_files=result["inspected_files"],
+            model=model,
+            effort=effort,
+            elapsed=elapsed,
+        )
+        update_issue_comment(repo, cid, summary_body)
+        log_path.write_text("\n".join(log_lines) + "\n")
     except Exception as e:
         elapsed = time.monotonic() - t0
-        category = str(e)
-        if category not in (
-            "provider_limit",
-            "output_truncated",
-            "timeout",
-            "context_length",
-            "review_failed",
-        ):
-            category = classify_error(output + "\n" + category, timed_out=timed_out)
-        tokens, extracted = extract_log_metrics(output)
-        raw_detail = forced_detail or extracted or str(e)
-        detail = sanitize(raw_detail, secrets=(api_key, gh_token))
+        log(f"ERROR: {e!r}")
+        log_path.write_text("\n".join(log_lines) + "\n")
+        category = classify_error(e)
+        detail = sanitize(str(e), secrets=(api_key, gh_token))
+        if dry_run:
+            print(f"DRY RUN FAILED ({category}): {detail}", file=sys.stderr)
+            sys.exit(1)
         msg = format_failure_comment(
             marker,
             category,
@@ -528,12 +583,12 @@ def main():
             effort=effort,
             ai_timeout=ai_timeout,
             elapsed=elapsed,
-            tokens=tokens,
             detail=detail,
             attempt=attempt,
             max_attempts=max_attempts,
         )
-        update_comment(repo, cid, msg)
+        if cid is not None:
+            update_issue_comment(repo, cid, msg)
         print(f"{repo}#{n} failed: {category}", file=sys.stderr)
         sys.exit(1)
 

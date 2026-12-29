@@ -2,6 +2,8 @@ webhook-secret
 queue.db
 queue.db-*
 lock
+repos/
+worktrees/
 *.log
 *.bak
 out-*.json
