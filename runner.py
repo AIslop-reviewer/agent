@@ -501,7 +501,7 @@ def main():
     max_output_tokens = int(os.environ.get("PR_REVIEWER_MAX_OUTPUT_TOKENS", "32768"))
     max_turns = int(os.environ.get("PR_REVIEWER_MAX_TURNS", "14"))
     verifier_turns = int(os.environ.get("PR_REVIEWER_VERIFIER_TURNS", "6"))
-    min_confidence = int(os.environ.get("PR_REVIEWER_MIN_FINDING_CONFIDENCE", "8"))
+    min_confidence = int(os.environ.get("PR_REVIEWER_MIN_FINDING_CONFIDENCE", "7"))
     max_findings = int(os.environ.get("PR_REVIEWER_MAX_FINDINGS", "5"))
     ignore_globs = parse_list_env(os.environ.get("PR_REVIEWER_IGNORE_GLOBS"), [])
     approve_on_clean = os.environ.get("PR_REVIEWER_APPROVE_ON_CLEAN", "true").strip().lower() not in ("0", "false", "no")

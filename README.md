@@ -12,7 +12,7 @@ Instead of doing single-shot diff-only reviews, each job checks out the PR branc
 - **Linked issues & PR memory:** Fetches linked GitHub issues (`ISSUE-N`, `Fixes #N`), reads `AGENTS.md`/`CLAUDE.md`, respects human review replies so it never contradicts intentional decisions, avoids duplicate comments, and appends `✅ Addressed in commit <sha>` to prior findings fixed in later commits.
 - **Two-stage anti-slop pipeline:**
   1. **Stage 1 (Investigator):** Multi-turn tool-calling review across the diff and untouched repo files.
-  2. **Stage 2 (Skeptical Verifier):** Fresh pass that tries to falsify each candidate finding against actual code, callers, conventions, and math before posting, filtered by `PR_REVIEWER_MIN_FINDING_CONFIDENCE` (default `8`).
+  2. **Stage 2 (Skeptical Verifier):** Fresh pass that tries to falsify each candidate finding against actual code, callers, conventions, and math before posting, filtered by `PR_REVIEWER_MIN_FINDING_CONFIDENCE` (default `7`).
 - **High-signal, low-noise output:** One persistent **Merge Risk** + status comment per PR (updated in place across commits/retries, with sanitized limit/timeout details on error) plus CodeRabbit-style inline findings (`Major`/`Minor` · category · collapsible `Step by step` trace · collapsible `Prompt to fix issue`).
 
 ## Quick Setup
@@ -73,7 +73,7 @@ No code changes are needed. In any GitHub repository:
 | `PR_REVIEWER_MAX_OUTPUT_TOKENS` | `32768` | Per-turn max output tokens (reasoning + response); `0` omits the cap |
 | `PR_REVIEWER_MAX_TURNS` | `14` | Maximum Stage 1 investigator turns |
 | `PR_REVIEWER_VERIFIER_TURNS` | `6` | Maximum Stage 2 skeptical verifier turns (`0` disables Stage 2) |
-| `PR_REVIEWER_MIN_FINDING_CONFIDENCE` | `8` | Minimum confidence (`1-10`) required to post a finding |
+| `PR_REVIEWER_MIN_FINDING_CONFIDENCE` | `7` | Minimum confidence (`1-10`) required to post a finding |
 | `PR_REVIEWER_MAX_FINDINGS` | `5` | Maximum new inline findings posted per review |
 | `PR_REVIEWER_APPROVE_ON_CLEAN` | `true` | Submit GitHub `APPROVE` review when 0 findings and 0 open prior findings remain (otherwise `COMMENT`) |
 | `PR_REVIEWER_IGNORE_GLOBS` | *(empty)* | Extra comma-separated file globs to skip in diffs |

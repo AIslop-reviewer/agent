@@ -320,7 +320,7 @@ def format_inline_finding(finding):
     sev = finding.get("severity", "Minor")
     sev_badge = "🟠 Major" if sev.lower() == "major" else "🟡 Minor"
     category = finding.get("category") or "Functional Correctness"
-    conf = finding.get("confidence", 8)
+    conf = finding.get("confidence", 7)
     title = (finding.get("title") or "Issue detected").strip()
     explanation = (finding.get("explanation") or "").strip()
     steps = finding.get("step_by_step") or []
@@ -1074,7 +1074,7 @@ For EVERY candidate finding:
    - It is already handled by another function, caller, validator, or test.
    - It contradicts repo conventions (check sibling files / `AGENTS.md`) or an explicit human decision in the PR discussion.
    - It is a duplicate of another candidate finding (keep only the strongest single root-cause location).
-   - It is a style nit, speculative future-change hypothetical, or low-impact remark (`confidence < 8`).
+   - It is a style nit, speculative future-change hypothetical, or low-impact remark (below the configured confidence threshold).
 3. **KEEP** only concrete, provable bugs, regressions, security issues, data-integrity bugs, or missed linked-issue requirements, refining exact `file:line` citations if needed.
 4. Finish by calling `finalize_review`."""
 
