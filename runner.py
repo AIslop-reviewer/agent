@@ -317,7 +317,24 @@ def extract_pr_discussion_and_prior_findings(pull_comments, issue_comments, bot_
     return prior_bot_findings, human_discussion
 
 
-def publish_review_findings(repo, pr_number, sha, findings, valid_diff_lines, log):
+def _risk_badge(merge_risk):
+    risk = (merge_risk or "Low").strip().title()
+    return {"Low": "🔵 Low", "Medium": "🟡 Medium", "High": "🔴 High"}.get(risk, "🔵 Low")
+
+
+def publish_review_findings(
+    repo,
+    pr_number,
+    sha,
+    findings,
+    valid_diff_lines,
+    log,
+    *,
+    merge_risk="Low",
+    approve_on_clean=True,
+    remaining_open_prior=0,
+    is_own_pr=False,
+):
     anchored = []
     unanchored = []
     for f in findings:
@@ -335,11 +352,19 @@ def publish_review_findings(repo, pr_number, sha, findings, valid_diff_lines, lo
             }
         )
 
+    risk_badge = _risk_badge(merge_risk)
     posted_count = 0
+    review_event = "COMMENT"
+
     if anchored:
+        review_body = (
+            f"Reviewed commit `{sha[:7]}` — **Merge Risk:** **{risk_badge}** · "
+            f"**{len(anchored)}** new inline finding(s)."
+        )
         review_payload = {
             "commit_id": sha,
             "event": "COMMENT",
+            "body": review_body,
             "comments": [
                 {"path": a["path"], "line": a["line"], "side": a["side"], "body": a["body"]}
                 for a in anchored
@@ -348,7 +373,7 @@ def publish_review_findings(repo, pr_number, sha, findings, valid_diff_lines, lo
         try:
             api(f"repos/{repo}/pulls/{pr_number}/reviews", "-X", "POST", json_body=review_payload)
             posted_count = len(anchored)
-            log(f"Published {posted_count} inline finding(s) via single PR review.")
+            log(f"Published {posted_count} inline finding(s) via single PR review (COMMENT).")
         except Exception as e:
             log(f"Batch review post failed ({e}); falling back to per-comment posting...")
             for a in anchored:
@@ -369,8 +394,69 @@ def publish_review_findings(repo, pr_number, sha, findings, valid_diff_lines, lo
                 except Exception as ce:
                     log(f"Inline post failed for {a['path']}:{a['line']} ({ce}); moving to summary.")
                     unanchored.append(a["_finding"])
+            fallback_body = (
+                f"Reviewed commit `{sha[:7]}` — **Merge Risk:** **{risk_badge}** · "
+                f"**{posted_count}** new inline finding(s)."
+            )
+            try:
+                api(
+                    f"repos/{repo}/pulls/{pr_number}/reviews",
+                    "-X",
+                    "POST",
+                    json_body={"commit_id": sha, "event": "COMMENT", "body": fallback_body},
+                )
+            except Exception as re_err:
+                log(f"Fallback summary PR review failed: {re_err}")
+    else:
+        can_approve = (
+            approve_on_clean
+            and not unanchored
+            and remaining_open_prior == 0
+            and not is_own_pr
+        )
+        if can_approve:
+            review_event = "APPROVE"
+            review_body = (
+                f"Approved commit `{sha[:7]}` — **Merge Risk:** **{risk_badge}** · "
+                "**0** findings."
+            )
+        else:
+            review_event = "COMMENT"
+            extra = []
+            if unanchored:
+                extra.append(f"**{len(unanchored)}** finding(s) in summary")
+            if remaining_open_prior:
+                extra.append(f"**{remaining_open_prior}** open prior finding(s)")
+            detail_part = " · ".join(extra) if extra else "**0** new findings"
+            review_body = f"Reviewed commit `{sha[:7]}` — **Merge Risk:** **{risk_badge}** · {detail_part}."
 
-    return posted_count, unanchored
+        try:
+            api(
+                f"repos/{repo}/pulls/{pr_number}/reviews",
+                "-X",
+                "POST",
+                json_body={"commit_id": sha, "event": review_event, "body": review_body},
+            )
+            log(f"Submitted formal PR review ({review_event}).")
+        except Exception as e:
+            if review_event == "APPROVE":
+                log(f"APPROVE review rejected ({e}); falling back to COMMENT review...")
+                review_event = "COMMENT"
+                api(
+                    f"repos/{repo}/pulls/{pr_number}/reviews",
+                    "-X",
+                    "POST",
+                    json_body={
+                        "commit_id": sha,
+                        "event": "COMMENT",
+                        "body": f"Reviewed commit `{sha[:7]}` — **Merge Risk:** **{risk_badge}** · **0** findings.",
+                    },
+                )
+                log("Submitted formal PR review (COMMENT fallback).")
+            else:
+                log(f"Formal PR review submission failed: {e}")
+
+    return posted_count, unanchored, review_event
 
 
 def mark_addressed_findings(repo, sha, addressed_ids, prior_bot_findings, log):
@@ -418,6 +504,7 @@ def main():
     min_confidence = int(os.environ.get("PR_REVIEWER_MIN_FINDING_CONFIDENCE", "8"))
     max_findings = int(os.environ.get("PR_REVIEWER_MAX_FINDINGS", "5"))
     ignore_globs = parse_list_env(os.environ.get("PR_REVIEWER_IGNORE_GLOBS"), [])
+    approve_on_clean = os.environ.get("PR_REVIEWER_APPROVE_ON_CLEAN", "true").strip().lower() not in ("0", "false", "no")
 
     attempt_raw = os.environ.get("REVIEW_ATTEMPT")
     max_attempts_raw = os.environ.get("REVIEW_MAX_ATTEMPTS")
@@ -551,8 +638,19 @@ def main():
         addressed_count = mark_addressed_findings(
             repo, sha, result["addressed_finding_ids"], prior_bot_findings, log
         )
-        posted_count, unanchored = publish_review_findings(
-            repo, n, sha, result["findings"], result["valid_diff_lines"], log
+        remaining_open_prior = max(0, len(prior_bot_findings) - addressed_count)
+        pr_author = ((current.get("user") or {}).get("login") or "").lower()
+        posted_count, unanchored, _review_event = publish_review_findings(
+            repo,
+            n,
+            sha,
+            result["findings"],
+            result["valid_diff_lines"],
+            log,
+            merge_risk=result["merge_risk"],
+            approve_on_clean=approve_on_clean,
+            remaining_open_prior=remaining_open_prior,
+            is_own_pr=(pr_author == bot_login.lower()),
         )
         summary_body = reviewer.format_summary_comment(
             marker,

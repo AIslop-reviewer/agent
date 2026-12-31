@@ -75,4 +75,5 @@ No code changes are needed. In any GitHub repository:
 | `PR_REVIEWER_VERIFIER_TURNS` | `6` | Maximum Stage 2 skeptical verifier turns (`0` disables Stage 2) |
 | `PR_REVIEWER_MIN_FINDING_CONFIDENCE` | `8` | Minimum confidence (`1-10`) required to post a finding |
 | `PR_REVIEWER_MAX_FINDINGS` | `5` | Maximum new inline findings posted per review |
+| `PR_REVIEWER_APPROVE_ON_CLEAN` | `true` | Submit GitHub `APPROVE` review when 0 findings and 0 open prior findings remain (otherwise `COMMENT`) |
 | `PR_REVIEWER_IGNORE_GLOBS` | *(empty)* | Extra comma-separated file globs to skip in diffs |
